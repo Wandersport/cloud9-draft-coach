@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env*
+*.jsonl*
+*.zst
+*.mp4
+!demo-c9-draft.mp4
+.idea/workspace.xml
+.idea/shelf/
