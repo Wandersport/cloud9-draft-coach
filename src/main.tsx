@@ -1,10 +1,15 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { champions, championById, opponents, patches, roles } from './data'
+import { opponents, roles } from './data'
 import type { Champion, Role, Side } from './data'
-import { advance, currentGame, demo, finish, lockedHeroes, nextPhase, phases, picks, selectChampion, startDraft, undo, whyUnavailable } from './draft'
+import { advance, currentGame, demo, draftCatalog, draftRoster, finish, lockedHeroes, nextPhase, phases, picks, selectChampion, startDraft, undo, whyUnavailable } from './draft'
 import type { Draft } from './draft'
-import { composition, percent, prepData, printableSheet, recommendations, selectMatches, stages, summarize } from './scouting'
+import { composition, percent, prepData, printableSheet, recommendations, reviewJson, selectMatches, stages, summarize } from './scouting'
+import { banOutlook } from './advice'
+import { BanSimulator, SeriesComparison } from './coaching'
+import { bundledHistory, importHistory, maxHistoryBytes, sampleHistory } from './history'
+import type { History } from './history'
+import { seriesDiff } from './series'
 import './styles.css'
 
 function Mark({ children }: { children: string }) {
@@ -82,6 +87,12 @@ function Lineup({ team, side }: { team: Champion[]; side: Side }) {
 
 function App() {
   const [draft, setDraft] = useState<Draft>(() => demo(2, 10))
+  const [history, setHistory] = useState(bundledHistory)
+  const [importMessage, setImportMessage] = useState('')
+  const [importFailed, setImportFailed] = useState(false)
+  const importRequest = useRef(0)
+  const [enemy, setEnemy] = useState<Side>('red')
+  const [simulatedBan, setSimulatedBan] = useState<string>()
   const [opponentId, setOpponent] = useState(opponents[0].id)
   const [patch, setPatch] = useState('all')
   const [stage, setStage] = useState('all')
@@ -89,19 +100,24 @@ function App() {
   const [role, setRole] = useState<Role | 'all'>('all')
   const [showUnavailable, setShowUnavailable] = useState(false)
   const [announcement, setAnnouncement] = useState('')
-  const [tab, setTab] = useState<'draft' | 'scouting'>('draft')
+  const [tab, setTab] = useState<'draft' | 'scouting' | 'series'>('draft')
   const [confirmLoad, setConfirmLoad] = useState(false)
   const game = currentGame(draft)
   const gameNumber = draft.games.length
   const phase = nextPhase(draft)
   const locks = lockedHeroes(draft)
-  const blue = picks(game, 'blue')
-  const red = picks(game, 'red')
-  const opponent = opponents.find(entry => entry.id === opponentId)!
+  const catalog = draftCatalog(draft)
+  const champions = draftRoster(draft)
+  const blue = picks(game, 'blue', catalog)
+  const red = picks(game, 'red', catalog)
+  const opponent = history.opponents.find(entry => entry.id === opponentId)!
   const filters = { opponentId, patch, stage }
-  const matches = selectMatches(filters)
-  const stats = summarize(matches)
+  const patches = [...new Set(history.matches.filter(match => match.opponentId === opponentId).map(match => match.patch))]
+    .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+  const matches = selectMatches(filters, history.matches)
+  const stats = summarize(matches, catalog)
   const notes = recommendations(matches, draft)
+  const outlook = banOutlook(matches, draft, enemy, simulatedBan)
   const teamLabel = phase?.side === 'blue' ? 'Blue' : 'Red'
   const matched = champions.filter(champion => champion.name.toLowerCase().includes(query.trim().toLowerCase())
     && (role === 'all' || champion.roles.includes(role)))
@@ -109,16 +125,52 @@ function App() {
 
   function update(next: Draft, message: string, clear = false) {
     setDraft(next)
+    if (clear || (simulatedBan && whyUnavailable(next, simulatedBan))) setSimulatedBan(undefined)
     const following = nextPhase(next)
     setAnnouncement(`${message} ${following ? `Next: ${following.side} ${following.kind}.` : 'Game complete.'}`)
     if (clear) { setQuery(''); setRole('all'); setShowUnavailable(false) }
   }
 
+  function applyHistory(next: History, message: string, failed = false) {
+    if (next.champions !== history.champions) {
+      update(startDraft(next.champions), 'Started a new draft for the active champion catalog.', true)
+      setConfirmLoad(false)
+    }
+    setHistory(next)
+    setOpponent(next.opponents[0].id)
+    setPatch('all')
+    setStage('all')
+    setSimulatedBan(undefined)
+    setImportFailed(failed)
+    setImportMessage(message)
+  }
+
+  async function loadHistory(file: File) {
+    const request = ++importRequest.current
+    setImportFailed(false)
+    setImportMessage('Checking coach history…')
+    try {
+      if (file.size > maxHistoryBytes) throw new Error('Coach history must be 5 MiB or smaller.')
+      const content = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer())
+      if (request !== importRequest.current) return
+      const result = importHistory(file.name, content)
+      if (result.error) {
+        applyHistory(result.history, `${result.error} Restored all 150 bundled matches.`, true)
+      } else {
+        applyHistory(result.history, `Imported ${result.history.matches.length} match records across ${result.history.opponents.length} opponents.`)
+      }
+    } catch (error) {
+      if (request !== importRequest.current) return
+      const reason = error instanceof Error && file.size > maxHistoryBytes ? error.message : 'Could not read the file as UTF-8.'
+      applyHistory(bundledHistory, `${reason} Restored all 150 bundled matches.`, true)
+    }
+  }
+
   function exportFile(format: 'json' | 'html') {
-    const data = prepData(opponent, filters, matches, draft)
+    const data = prepData(opponent, filters, matches, draft, history.source, enemy, simulatedBan)
     const filename = `sidecall-${opponent.id}-game-${gameNumber}.${format}`
     download(filename, format === 'json' ? 'application/json' : 'text/html',
-      format === 'json' ? JSON.stringify(data, null, 2) : printableSheet(data))
+      format === 'json' ? reviewJson(data) : printableSheet(data))
     setAnnouncement(`Downloaded ${filename}.`)
   }
 
@@ -129,17 +181,38 @@ function App() {
         <path d="M7 21l8-10h5l-8 10zm10 0 8-10h-3l-8 10z" fill="#101620" /><circle cx="23" cy="21" r="2" fill="#101620" /></svg>
         <span>Sidecall</span></div>
       <nav aria-label="Workspace"><button aria-current={tab === 'draft' ? 'page' : undefined} onClick={() => setTab('draft')}>Draft room</button>
-        <button aria-current={tab === 'scouting' ? 'page' : undefined} onClick={() => setTab('scouting')}>Scouting</button></nav>
-      <span className="source"><span aria-hidden="true">●</span> Synthetic data</span>
+        <button aria-current={tab === 'scouting' ? 'page' : undefined} onClick={() => setTab('scouting')}>Scouting</button>
+        <button aria-current={tab === 'series' ? 'page' : undefined} onClick={() => setTab('series')}>Series diff</button></nav>
+      <span className="source"><span aria-hidden="true">●</span> {history.source === 'imported' ? 'Coach history' : 'Synthetic data'}</span>
     </div></header>
     <main id="main" tabIndex={-1}>
       <div className="intro"><div><p className="eyebrow"><Mark>⌁</Mark> SERIES PREPARATION</p>
-        <h1>{tab === 'draft' ? 'Draft room' : 'Opponent scouting'}</h1>
-        <p>{tab === 'draft' ? 'Plan the series. Track what stays off the board.' : 'Find repeatable draft and map tendencies in the selected sample.'}</p></div>
+        <h1>{tab === 'draft' ? 'Draft room' : tab === 'scouting' ? 'Opponent scouting' : 'Fearless Series Diff'}</h1>
+        <p>{tab === 'draft' ? 'Plan the series. Track what stays off the board.' : tab === 'scouting' ? 'Find repeatable draft and map tendencies in the selected sample.' : 'Review the draft and its changes across the best of five.'}</p></div>
         <div className="exports"><button onClick={() => exportFile('json')}><Mark>↓</Mark> Export JSON</button>
           <button onClick={() => exportFile('html')}><Mark>↓</Mark> Prep sheet</button></div></div>
+      <details className="panel import-panel">
+        <summary>Coach history <span>{history.matches.length} records · {history.source === 'imported' ? 'Imported' : 'Bundled'}</span></summary>
+        <p>Load a UTF-8 coach CSV or JSON file up to 5 MiB. The file stays in this tab.</p>
+        <div className="import-controls">
+          <label>Import match history<input type="file" accept=".csv,.json,text/csv,application/json" onChange={event => {
+            const file = event.target.files?.[0]
+            if (file) void loadHistory(file)
+            event.target.value = ''
+          }} /></label>
+          {(['csv', 'json'] as const).map(format => <button key={format} onClick={() => {
+            download(`sidecall-sample.${format}`, format === 'csv' ? 'text/csv' : 'application/json', sampleHistory(format))
+            setAnnouncement(`Downloaded the ${format.toUpperCase()} coach history sample.`)
+          }}>Sample {format.toUpperCase()}</button>)}
+          {history.source === 'imported' && <button onClick={() => {
+            importRequest.current++
+            applyHistory(bundledHistory, 'Restored all 150 bundled matches.')
+          }}>Use bundled history</button>}
+        </div>
+        <p className={importFailed ? 'import-error' : ''} role="status">{importMessage}</p>
+      </details>
       <div className="filters panel">
-        <label>Opponent<select value={opponentId} onChange={event => setOpponent(event.target.value)}>{opponents.map(entry =>
+        <label>Opponent<select value={opponentId} onChange={event => { setOpponent(event.target.value); setPatch('all') }}>{history.opponents.map(entry =>
           <option value={entry.id} key={entry.id}>{entry.name}</option>)}</select></label>
         <label>Patch<select value={patch} onChange={event => setPatch(event.target.value)}><option value="all">All patches</option>
           {patches.map(entry => <option key={entry}>{entry}</option>)}</select></label>
@@ -147,7 +220,7 @@ function App() {
           <option key={entry.id} value={entry.id}>{entry.label}</option>)}</select></label>
         <div className="sample"><strong>{stats.games} games</strong><span>{stats.series} series · {opponent.region}</span></div>
       </div>
-      <div className="workspace">
+      {tab === 'series' ? <SeriesComparison games={seriesDiff(draft)} catalog={catalog} /> : <div className="workspace">
         <div className="primary">
           {tab === 'draft' ? <>
             <section className="panel chart" aria-label="Composition timeline"><PowerChart blue={composition(blue).curve} red={composition(red).curve} /></section>
@@ -155,11 +228,11 @@ function App() {
               <div className="section-head"><div><h2 id="board-title">Draft board</h2><p>Best of five · Global pick locks</p></div>
                 <div className="board-tools">
                   <button disabled={gameNumber === 1 && !game.length} onClick={() => update(undo(draft), 'Undid the last draft step.')}>Undo</button>
-                  <button onClick={() => { update(demo(5, 12), 'Loaded a mid-draft Game 5 scenario.', true); setConfirmLoad(false) }}>Load Game 5</button>
+                  <button onClick={() => { update(demo(5, 12, draft.roster), 'Loaded a mid-draft Game 5 scenario.', true); setConfirmLoad(false) }}>Load Game 5</button>
                   <button onClick={() => setConfirmLoad(!confirmLoad)} aria-expanded={confirmLoad}>New series</button>
                 </div></div>
               {confirmLoad && <div className="phasebar"><span>Clear this board and start Game 1?</span>
-                <button onClick={() => { update(startDraft(), 'Started a new series.', true); setConfirmLoad(false) }}>Start empty series</button></div>}
+                <button onClick={() => { update(startDraft(draft.roster), 'Started a new series.', true); setConfirmLoad(false) }}>Start empty series</button></div>}
               <ol className="game-steps" aria-label="Series progress">{Array.from({ length: 5 }, (_, index) =>
                 <li key={index} aria-current={index + 1 === gameNumber ? 'step' : undefined}
                   className={index + 1 < gameNumber ? 'done' : ''}>
@@ -172,7 +245,7 @@ function App() {
                   : gameNumber < 5 && <button className="accent" onClick={() => update(advance(draft), `Started Game ${gameNumber + 1}.`, true)}>Advance to Game {gameNumber + 1}</button>}
               </div>
               <ol className="action-strip" aria-label="Ordered draft phases">{phases.map((step, index) => {
-                const name = game[index] && championById.get(game[index].championId)?.name
+                const name = game[index] && catalog.get(game[index].championId)?.name
                 return <li key={index} className={`${step.side} ${name ? 'taken' : ''}`}
                   aria-current={index === game.length ? 'step' : undefined}
                   title={`${index + 1}. ${step.side} ${step.kind}${name ? `: ${name}` : ''}`}>
@@ -183,7 +256,7 @@ function App() {
                 {(['blue', 'red'] as const).map(side => {
                   const bans = game.filter(action => action.kind === 'ban' && action.side === side)
                   return <div key={side} className={side}><strong>{side} bans · {bans.length}/5</strong>
-                    <p>{bans.map(action => championById.get(action.championId)?.name).join(' · ') || 'No bans yet'}</p></div>
+                    <p>{bans.map(action => catalog.get(action.championId)?.name).join(' · ') || 'No bans yet'}</p></div>
                 })}
               </div>
               <div className="lineups"><Lineup team={blue} side="blue" /><Lineup team={red} side="red" /></div>
@@ -191,7 +264,7 @@ function App() {
                 {draft.games.map((actions, index) => <details key={index} open={index === gameNumber - 1}>
                   <summary>Game {index + 1} · {actions.length} actions</summary>
                   {actions.length ? <ol>{actions.map(action => <li key={action.championId}>
-                    <span className={action.side}>{action.side} {action.kind}</span> · {championById.get(action.championId)?.name}</li>)}</ol> : <p>No actions yet.</p>}
+                    <span className={action.side}>{action.side} {action.kind}</span> · {catalog.get(action.championId)?.name}</li>)}</ol> : <p>No actions yet.</p>}
                 </details>)}</details>
             </section>
           </> : <>
@@ -237,13 +310,17 @@ function App() {
                   <span aria-hidden="true">{unavailable ? '·' : '+'}</span></button>
               })}
             </div></section>}
+          {tab === 'draft' && <BanSimulator outlook={outlook}
+            options={outlook.banPending ? champions.filter(champion => !whyUnavailable(draft, champion.id)) : []}
+            scenario={outlook.banPending ? simulatedBan : undefined} onScenario={setSimulatedBan}
+            onSide={side => { setEnemy(side); setSimulatedBan(undefined) }} />}
           <section className="panel notes"><div className="section-head"><div><h2>Coach readout</h2><p>{opponent.name} · {stats.games} filtered games</p></div></div>
             {notes.map(note => <article key={note.title}><h3>{note.title}</h3><p>{note.reason}</p></article>)}
             {tab === 'draft' && <button onClick={() => setTab('scouting')}>View scouting breakdown <Mark>↗</Mark></button>}
           </section>
         </aside>
-      </div>
-      <footer>Sidecall · Fictional scouting and champion data</footer>
+      </div>}
+      <footer>Sidecall · {history.source === 'imported' ? 'Coach-supplied match history' : 'Fictional scouting and champion data'}</footer>
       <div role="status" aria-live="polite" aria-atomic="true" className="sr">{announcement}</div>
     </main>
   </>

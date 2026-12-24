@@ -1,6 +1,5 @@
-import { champions } from './data.ts'
-import type { Champion } from './data.ts'
-import { assignRoles, currentGame, nextPhase, picks, whyUnavailable } from './draft.ts'
+import type { Champion, Match, Role, Side } from './data.ts'
+import { assignRoles, currentGame, draftCatalog, draftRoster, nextPhase, phases, picks, whyUnavailable } from './draft.ts'
 import type { Draft } from './draft.ts'
 
 export function weaknesses(team: Champion[]) {
@@ -15,30 +14,80 @@ export function weaknesses(team: Champion[]) {
   return gaps
 }
 
-// Rank only options that can take a distinct role, including after a flex swap.
-export function counterPick(draft: Draft) {
-  const next = nextPhase(draft)
-  if (next?.kind !== 'pick') return
+function rankPick(draft: Draft, side: Side, blocked?: string, scoutedThreat?: Champion) {
   const game = currentGame(draft)
-  const own = picks(game, next.side)
-  const enemy = picks(game, next.side === 'blue' ? 'red' : 'blue')
-  const diving = enemy.filter(c => c.engage >= 4).length
-  const trait = diving ? 'peel' : 'waveclear'
+  const catalog = draftCatalog(draft)
+  const own = picks(game, side, catalog)
+  const enemy = picks(game, side === 'blue' ? 'red' : 'blue', catalog)
+  if (own.length >= 5) return
+  const diving = enemy.filter(champion => champion.engage >= 4).length
+  const scoutedDive = !diving && scoutedThreat && scoutedThreat.engage >= 4
+  const trait = diving || scoutedDive ? 'peel' : 'waveclear'
+  const context = diving ? `${diving} opposing engage threat(s) on the board`
+    : scoutedDive ? `${scoutedThreat.name} is a frequently picked available engage threat`
+    : 'No hard engage in the opposing picks or leading available scouting threat'
   const gaps = weaknesses(own)
-  let best: { score: number; title: string; reason: string } | undefined
-  for (const candidate of champions) {
-    if (whyUnavailable(draft, candidate.id)) continue
+  let best: { id: string; name: string; score: number; role: Role; reason: string } | undefined
+  for (const candidate of draftRoster(draft)) {
+    if (candidate.id === blocked || whyUnavailable(draft, candidate.id)) continue
     const lineup = [...own, candidate]
     const slots = assignRoles(lineup)
     if (slots.size !== lineup.length) continue
     const remaining = weaknesses(lineup)
-    const addressed = gaps.filter(g => !remaining.includes(g))
+    const addressed = gaps.filter(gap => !remaining.includes(gap))
     const score = candidate[trait] + 2 * addressed.length
     if (best && best.score >= score) continue
-    const role = [...slots].find(([, c]) => c === candidate)![0]
-    best = { score, title: `${next.side === 'blue' ? 'Blue' : 'Red'} option: ${candidate.name} at ${role}`,
-      reason: `${diving ? `${diving} opposing engage threat(s)` : 'No opposing hard engage shown'}. Prioritize ${trait} (${candidate[trait]}/5). ${addressed.length ? `Covers: ${addressed.join(', ')}.` : 'Keeps a distinct role for each pick.'}` }
+    const role = [...slots].find(([, champion]) => champion === candidate)![0]
+    best = { id: candidate.id, name: candidate.name, score, role,
+      reason: `${context}. Prioritize ${trait} (${candidate[trait]}/5). ${addressed.length ? `Covers: ${addressed.join(', ')}.` : 'Keeps a distinct role for each pick.'}` }
   }
-  if (best) return { title: best.title, reason: best.reason }
+  return best
+}
+
+function leadingThreat(matches: Match[], draft: Draft, blocked?: string) {
+  const counts = new Map<string, number>()
+  for (const match of matches) for (const id of match.picks) counts.set(id, (counts.get(id) ?? 0) + 1)
+  const leader = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
+    .find(([id]) => id !== blocked && !whyUnavailable(draft, id))
+  return leader ? draftCatalog(draft).get(leader[0]) : undefined
+}
+
+export function counterPick(draft: Draft, matches: Match[] = []) {
+  const next = nextPhase(draft)
+  if (next?.kind !== 'pick') return
+  const best = rankPick(draft, next.side, undefined, leadingThreat(matches, draft))
+  if (best) return { title: `${next.side === 'blue' ? 'Blue' : 'Red'} option: ${best.name} at ${best.role}`, reason: best.reason }
   return { title: 'Revisit the last pick', reason: 'No legal option can give every current pick a separate role. Undo and check flex coverage.' }
+}
+
+export function banOutlook(matches: Match[], draft: Draft, enemy: Side, proposedBan?: string) {
+  const game = currentGame(draft)
+  const catalog = draftCatalog(draft)
+  const own = enemy === 'blue' ? 'red' : 'blue'
+  const remaining = phases.slice(game.length)
+  const banPending = remaining.some(phase => phase.kind === 'ban' && phase.side === enemy)
+  const pickPending = remaining.some(phase => phase.kind === 'pick' && phase.side === own)
+  const observed = game.filter(action => action.side === enemy && action.kind === 'ban').map(action => action.championId)
+  const sameSide = matches.filter(match => match.side === enemy)
+  const matchingBans = sameSide.filter(match => observed.every(id => match.bans.includes(id)))
+  const conditioned = observed.length > 0 && matchingBans.length > 0
+  const sample = conditioned ? matchingBans : sameSide.length ? sameSide : matches
+  const basis = conditioned ? 'same side with all recorded enemy bans'
+    : sameSide.length ? 'same side' : 'both sides'
+  const available = draftRoster(draft).filter(champion => !whyUnavailable(draft, champion.id))
+  const banCounts = new Map<string, number>()
+  if (banPending) {
+    for (const match of sample) for (const id of match.bans) banCounts.set(id, (banCounts.get(id) ?? 0) + 1)
+  }
+  const predictions = banPending ? available.map(({ id, name }) => ({
+    id, name, count: banCounts.get(id) ?? 0,
+  })).filter(entry => entry.count > 0)
+    .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name) || a.id.localeCompare(b.id)).slice(0, 3) : []
+  const scenario = proposedBan === undefined ? predictions[0]?.id : proposedBan
+  const blocked = banPending && scenario && available.some(champion => champion.id === scenario) ? scenario : undefined
+  const current = pickPending ? rankPick(draft, own, undefined, leadingThreat(sample, draft)) : undefined
+  const pivot = pickPending && blocked ? rankPick(draft, own, blocked, leadingThreat(sample, draft, blocked)) : undefined
+  return { enemy, own, banPending, pickPending, sample: sample.length, basis, observed: observed.length, predictions,
+    blocked: blocked ? { id: blocked, name: catalog.get(blocked)!.name } : null,
+    current: current ?? null, pivot: pivot ?? null }
 }

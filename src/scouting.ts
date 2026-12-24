@@ -1,8 +1,11 @@
 import { championById, roles, syntheticMatches } from './data.ts'
-import { counterPick, weaknesses } from './advice.ts'
+import { banOutlook, counterPick, weaknesses } from './advice.ts'
 import type { Champion, Match, Opponent, Side } from './data.ts'
-import { assignRoles, currentGame, lockedHeroes, nextPhase, phases, picks, whyUnavailable } from './draft.ts'
+import { assignRoles, currentGame, draftCatalog, lockedHeroes, nextPhase, phases, picks, whyUnavailable } from './draft.ts'
 import type { Draft } from './draft.ts'
+import { sourceLabels } from './history.ts'
+import type { History } from './history.ts'
+import { seriesDiff } from './series.ts'
 
 export type Filters = { opponentId: string; patch: string; stage: string }
 export const stages = [
@@ -18,18 +21,18 @@ export function selectMatches(filters: Filters, matches: Match[] = syntheticMatc
       || (filters.stage === 'late' && match.game >= 4)))
 }
 
-export function frequencies(matches: Match[], field: 'picks' | 'bans') {
+export function frequencies(matches: Match[], field: 'picks' | 'bans', catalog = championById) {
   const counts = new Map<string, number>()
   for (const match of matches) for (const id of new Set(match[field])) {
-    if (championById.has(id)) counts.set(id, (counts.get(id) ?? 0) + 1)
+    if (catalog.has(id)) counts.set(id, (counts.get(id) ?? 0) + 1)
   }
-  return [...counts].map(([id, count]) => ({ id, name: championById.get(id)!.name, count }))
+  return [...counts].map(([id, count]) => ({ id, name: catalog.get(id)!.name, count }))
     .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name))
 }
 
 export const percent = (count: number, total: number) => total ? Math.round(count / total * 100) : null
 
-export function summarize(matches: Match[]) {
+export function summarize(matches: Match[], catalog = championById) {
   const counts = <K extends 'junglePath' | 'firstSetup' | 'earlyTrade'>(key: K, options: Match[K][]) =>
     options.map(label => ({ label, count: matches.filter(match => match[key] === label).length }))
   const sideRate = (side: Side) => {
@@ -39,7 +42,7 @@ export function summarize(matches: Match[]) {
   return {
     games: matches.length,
     series: new Set(matches.map(match => match.seriesId)).size,
-    picks: frequencies(matches, 'picks'), bans: frequencies(matches, 'bans'),
+    picks: frequencies(matches, 'picks', catalog), bans: frequencies(matches, 'bans', catalog),
     jungle: counts('junglePath', ['Top', 'Bottom', 'Invade']),
     objectives: counts('firstSetup', ['Dragon', 'Grubs']),
     trades: counts('earlyTrade', ['Dragon for Grubs', 'Grubs for Dragon', 'No cross-map trade']),
@@ -67,7 +70,8 @@ export function composition(team: Champion[]) {
 
 export function recommendations(matches: Match[], draft: Draft) {
   if (!matches.length) return [{ title: 'Broaden the sample', reason: 'No matches in this selection. Change the patch or series stage to recover scouting context.' }]
-  const stats = summarize(matches)
+  const catalog = draftCatalog(draft)
+  const stats = summarize(matches, catalog)
   const next = nextPhase(draft)
   const locked = lockedHeroes(draft)
   const threat = stats.picks.find(pick => !whyUnavailable(draft, pick.id))
@@ -75,10 +79,10 @@ export function recommendations(matches: Match[], draft: Draft) {
   const path = [...stats.jungle].sort((a, b) => b.count - a.count)[0]
   const objective = [...stats.objectives].sort((a, b) => b.count - a.count)[0]
   const result = []
-  const option = counterPick(draft)
+  const option = counterPick(draft, matches)
   if (option) result.push(option)
   for (const side of ['blue', 'red'] as const) {
-    const risks = weaknesses(picks(currentGame(draft), side))
+    const risks = weaknesses(picks(currentGame(draft), side, catalog))
     if (risks.length) result.push({ title: `${side === 'blue' ? 'Blue' : 'Red'} watchlist`, reason: risks.join(' · ') })
   }
   if (threat) result.push({ title: `Prepare for ${threat.name}`,
@@ -90,21 +94,33 @@ export function recommendations(matches: Match[], draft: Draft) {
   return result
 }
 
-export function prepData(opponent: Opponent, filters: Filters, matches: Match[], draft: Draft) {
+export function prepData(opponent: Opponent, filters: Filters, matches: Match[], draft: Draft,
+  source: History['source'] = 'bundled', enemy: Side = 'red', scenario?: string) {
+  const catalog = draftCatalog(draft)
   return {
-    schemaVersion: 1, source: 'Synthetic demonstration data', opponent, filters, matches,
-    scouting: summarize(matches), recommendations: recommendations(matches, draft),
-    draft: { ...draft, phases, gameNumber: draft.games.length, next: nextPhase(draft) ?? null,
-      historyLocks: [...lockedHeroes(draft)], champions: [...championById.values()],
-      compositions: { blue: composition(picks(currentGame(draft), 'blue')), red: composition(picks(currentGame(draft), 'red')) } },
+    schemaVersion: 2, source: sourceLabels[source], opponent, filters, matches,
+    scouting: summarize(matches, catalog), recommendations: recommendations(matches, draft),
+    banOutlook: banOutlook(matches, draft, enemy, scenario), seriesDiff: seriesDiff(draft),
+    draft: { games: draft.games, phases, gameNumber: draft.games.length, next: nextPhase(draft) ?? null,
+      historyLocks: [...lockedHeroes(draft)], champions: [...catalog.values()],
+      compositions: { blue: composition(picks(currentGame(draft), 'blue', catalog)), red: composition(picks(currentGame(draft), 'red', catalog)) } },
   }
 }
 
 const escape = (value: string) => value.replace(/[&<>"']/g, char =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]!)
 
+// Escape HTML metacharacters while keeping the download ordinary, lossless JSON.
+export function reviewJson(data: ReturnType<typeof prepData>) {
+  return JSON.stringify(data, null, 2).replace(/[<>&\u2028\u2029]/g, character =>
+    '\\u' + character.charCodeAt(0).toString(16).padStart(4, '0'))
+}
+
 export function printableSheet(data: ReturnType<typeof prepData>) {
-  const { scouting, draft, filters } = data
+  const { scouting, draft, filters, banOutlook: outlook } = data
+  const catalog = new Map(draft.champions.map(champion => [champion.id, champion.name]))
+  const name = (id: string) => escape(catalog.get(id) ?? id)
+  const names = (ids: string[]) => ids.map(name).join(', ') || 'None'
   const lines = (entries: { label: string; count: number }[]) => entries.map(entry =>
     `<li>${escape(entry.label)} · ${entry.count}/${scouting.games}</li>`).join('')
   const frequencyLines = (entries: typeof scouting.picks) =>
@@ -113,10 +129,19 @@ export function printableSheet(data: ReturnType<typeof prepData>) {
 <style>body{font:15px/1.5 system-ui;margin:32px auto;padding:0 20px;max-width:900px;color:#162338}h1,h2,h3{line-height:1.15}section{break-inside:avoid}small{color:#394960}@media print{body{margin:0}}</style>
 <h1>Sidecall · ${escape(data.opponent.name)}</h1><p>${escape(data.source)} · Patch ${escape(filters.patch)} · ${escape(stages.find(stage => stage.id === filters.stage)?.label ?? filters.stage)} · ${scouting.games} games across ${scouting.series} series</p>
 <section><h2>Coach notes</h2>${data.recommendations.map(note => `<h3>${escape(note.title)}</h3><p>${escape(note.reason)}</p>`).join('')}</section>
+<section><h2>Enemy ban outlook</h2><p>${outlook.enemy} side · ${outlook.sample} games · ${escape(outlook.basis)}</p>
+<ul>${outlook.predictions.map(ban => `<li>${escape(ban.name)} · ${ban.count}/${outlook.sample}</li>`).join('') || '<li>No eligible historical bans</li>'}</ul>
+<p>Current option: ${outlook.current ? `${escape(outlook.current.name)} · ${escape(outlook.current.reason)}` : 'None'} </p>
+${outlook.blocked ? `<p>If ${escape(outlook.blocked.name)} is banned: ${outlook.pivot ? `${escape(outlook.pivot.name)} · ${escape(outlook.pivot.reason)}` : 'No role-compatible pivot'}.</p>` : ''}</section>
+<section><h2>Fearless Series Diff</h2>${data.seriesDiff.map(game => `<h3>Game ${game.number} · ${game.status}</h3>
+${game.status === 'Unplayed' ? '' : `<p>Carried locks: ${names(game.locks)} · Picks added to locks: ${names(game.newLocks)}</p>
+<p>New bans: ${names(game.newBans)} · Repeated bans: ${names(game.repeatedBans)} · Prior bans off board: ${names(game.releasedBans)}</p>
+<ul>${game.lineups.flatMap(lineup => lineup.slots.filter(slot => slot.changed)
+  .map(slot => `<li>${lineup.side} ${slot.role}: ${slot.previous ? name(slot.previous) : 'Open'} → ${slot.current ? name(slot.current) : 'Open'}</li>`)).join('') || '<li>No role changes to compare</li>'}</ul>`}`).join('')}</section>
 <section><h2>Scouting</h2><h3>Priority picks</h3><ul>${frequencyLines(scouting.picks)}</ul><h3>Priority bans</h3><ul>${frequencyLines(scouting.bans)}</ul>
 <h3>Jungle path</h3><ul>${lines(scouting.jungle)}</ul><h3>First objective setup</h3><ul>${lines(scouting.objectives)}</ul><h3>Early trades</h3><ul>${lines(scouting.trades)}</ul>
 <h3>Side performance</h3><ul>${scouting.sides.map(side => `<li>${side.side} · ${side.total ? `${side.wins}/${side.total} wins` : 'No games'}</li>`).join('')}</ul></section>
-<h2>Series draft · Game ${draft.gameNumber}</h2><p>${draft.next ? `Next action: ${draft.next.side} ${draft.next.kind}` : 'Game complete'}</p><p>History locks: ${draft.historyLocks.length ? draft.historyLocks.map(id => escape(championById.get(id)?.name ?? id)).join(', ') : 'None'}</p>
-${draft.games.map((game, index) => `<section><h3>Game ${index + 1}</h3>${game.length ? `<ol>${game.map(action => `<li>${action.side} ${action.kind} · ${escape(championById.get(action.championId)?.name ?? action.championId)}</li>`).join('')}</ol>` : '<p>No actions yet.</p>'}</section>`).join('')}
+<h2>Series draft · Game ${draft.gameNumber}</h2><p>${draft.next ? `Next action: ${draft.next.side} ${draft.next.kind}` : 'Game complete'}</p><p>History locks: ${names(draft.historyLocks)}</p>
+${draft.games.map((game, index) => `<section><h3>Game ${index + 1}</h3>${game.length ? `<ol>${game.map(action => `<li>${action.side} ${action.kind} · ${name(action.championId)}</li>`).join('')}</ol>` : '<p>No actions yet.</p>'}</section>`).join('')}
 <section><h2>Current compositions</h2>${Object.entries(draft.compositions).map(([side, comp]) => `<h3>${side}</h3><p>${comp.assigned.map(slot => `${slot.role}: ${escape(slot.champion)}`).join(' · ') || 'No picks'}</p><p>Gaps: ${comp.gaps.join(', ') || 'None'} · AD/AP/Mixed: ${comp.damage.AD}/${comp.damage.AP}/${comp.damage.Mixed} · Engage/Peel/Waveclear: ${comp.engage}/${comp.peel}/${comp.waveclear}</p><p>Flex: ${comp.flex.map(entry => `${escape(entry.champion)} (${entry.roles.join('/')} )`).join(', ') || 'None'} · Power at 5–35m: ${comp.curve.join(' / ') || 'No picks'}</p>`).join('')}</section></html>`
 }
