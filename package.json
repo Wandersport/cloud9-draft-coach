@@ -11,7 +11,8 @@
     "dev": "vite",
     "test": "node --disable-warning=ExperimentalWarning --test src/*.test.ts",
     "build": "tsc --noEmit && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "benchmark": "node --disable-warning=ExperimentalWarning scripts/workflow-benchmark.ts"
   },
   "dependencies": {
     "react": "19.2.7",
