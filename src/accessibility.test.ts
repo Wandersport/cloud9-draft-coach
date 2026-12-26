@@ -237,3 +237,12 @@ test('empty prep sheet keeps headings and communicates missing draft and side da
   assert.deepEqual(tags(tags(scouting, 'ul').at(-1)!, 'li').map(content), ['blue · No games', 'red · No games'])
   named(sectionByHeading(report, 'Enemy ban outlook'), 'li', 'No eligible historical bans')
 })
+
+test('empty sample ban simulator avoids misleading side mismatch text', () => {
+  const emptyOutlook = banOutlook([], draft, enemy)
+  const markup = readHtml(renderToStaticMarkup(createElement(rendered.BanSimulator, {
+    outlook: emptyOutlook, options, scenario: undefined, onScenario: () => {}, onSide: () => {},
+  })))
+  const live = only(elements(markup, el => el.attrs['aria-live'] === 'polite'), 'empty ban outlook')
+  named(live, 'p', '0 filtered games · no matches in this selection')
+})

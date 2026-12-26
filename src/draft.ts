@@ -75,6 +75,7 @@ export function autoPick(draft: Draft): Draft {
   const phase = nextPhase(draft)
   if (!phase) return draft
   const legal = draftRoster(draft).filter(champion => !whyUnavailable(draft, champion.id))
+  if (!legal.length) return draft
   const offset = (currentGame(draft).length * 7 + draft.games.length * 11) % legal.length
   const pool = [...legal.slice(offset), ...legal.slice(0, offset)]
   const team = picks(currentGame(draft), phase.side, draftCatalog(draft))

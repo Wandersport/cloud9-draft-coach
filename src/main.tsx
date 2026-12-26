@@ -17,23 +17,23 @@ function Mark({ children }: { children: string }) {
 }
 
 function PowerChart({ blue, red }: { blue: number[]; red: number[] }) {
-  const x = (index: number) => 52 + index * 90
+  const x = (index: number) => 62 + index * 90
   const y = (value: number) => 182 - value * 1.65
   const points = (values: number[]) => values.map((value, index) => `${x(index)},${y(value)}`).join(' ')
   return <>
     <div className="chart-head"><div><h2>Power windows</h2><p>Composition strength by game minute</p></div>
       <div className="legend"><span className="blue">● Blue</span><span className="red">◆ Red</span></div></div>
-    <svg className="power-chart" viewBox="0 0 640 215" role="img"
+    <svg className="power-chart" viewBox="0 0 644 220" role="img"
       aria-label={`Relative strength at 5, 10, 15, 20, 25, 30 and 35 minutes. Blue: ${blue.join(', ') || 'no picks'}. Red: ${red.join(', ') || 'no picks'}.`}>
       <defs><linearGradient id="chartFill" x2="0" y2="1" gradientUnits="objectBoundingBox">
         <stop stopColor="#52e1f4" stopOpacity=".24" /><stop offset="1" stopColor="#52e1f4" stopOpacity="0" />
       </linearGradient></defs>
-      {[0, 25, 50, 75, 100].map(value => <g key={value}><path d={`M46 ${y(value)} H608`} className="gridline" />
-        <text x="34" y={y(value) + 4} textAnchor="end">{value}</text></g>)}
+      {[0, 25, 50, 75, 100].map(value => <g key={value}><path d={`M54 ${y(value)} H616`} className="gridline" />
+        <text x="46" y={y(value) + 5} textAnchor="end">{value}</text></g>)}
       {[5, 10, 15, 20, 25, 30, 35].map((minute, index) => <g key={minute}>
         <path d={`M${x(index)} 17 V182`} className="gridline vertical" />
-        <text x={x(index)} y="205" textAnchor="middle">{minute}m</text></g>)}
-      {blue.length > 0 && <polygon points={`52,182 ${points(blue)} 592,182`} fill="url(#chartFill)" />}
+        <text x={x(index)} y="209" textAnchor="middle">{minute}m</text></g>)}
+      {blue.length > 0 && <polygon points={`62,182 ${points(blue)} 602,182`} fill="url(#chartFill)" />}
       {([['blue', blue], ['red', red]] as const).map(([side, values]) => values.length > 0 &&
         <g key={side} className={side}><polyline points={points(values)} fill="none" stroke="currentColor"
           strokeWidth="2.5" strokeDasharray={side === 'red' ? '6 4' : undefined} strokeLinejoin="round" />
@@ -110,7 +110,7 @@ function App() {
   const champions = draftRoster(draft)
   const blue = picks(game, 'blue', catalog)
   const red = picks(game, 'red', catalog)
-  const opponent = history.opponents.find(entry => entry.id === opponentId)!
+  const opponent = history.opponents.find(entry => entry.id === opponentId) ?? history.opponents[0]
   const filters = { opponentId, patch, stage }
   const patches = [...new Set(history.matches.filter(match => match.opponentId === opponentId).map(match => match.patch))]
     .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
@@ -157,7 +157,9 @@ function App() {
       if (result.error) {
         applyHistory(result.history, `${result.error} Restored all 150 bundled matches.`, true)
       } else {
-        applyHistory(result.history, `Imported ${result.history.matches.length} match records across ${result.history.opponents.length} opponents.`)
+        const matchCount = result.history.matches.length
+        const teamCount = result.history.opponents.length
+        applyHistory(result.history, `Imported ${matchCount} match ${matchCount === 1 ? 'record' : 'records'} across ${teamCount} ${teamCount === 1 ? 'opponent' : 'opponents'}.`)
       }
     } catch (error) {
       if (request !== importRequest.current) return
@@ -297,7 +299,9 @@ function App() {
             <div className="pool-meta"><span>{visible.length} shown / {champions.length}</span>
               <label><input type="checkbox" checked={showUnavailable} onChange={event => setShowUnavailable(event.target.checked)} /> Show unavailable</label></div>
             <div className="pool-list" role="region" aria-label="Champion options" tabIndex={0}>
-              {visible.length === 0 && <p>{phase ? 'No champions match these filters.' : 'Game complete. Show unavailable to review the pool.'}</p>}
+              {visible.length === 0 && <p>{!phase ? 'Game complete. Show unavailable to review the pool.'
+                : matched.length > 0 ? `${matched.length} matching ${matched.length === 1 ? 'champion is' : 'champions are'} unavailable. Enable Show unavailable to see why.`
+                : 'No champions match these filters.'}</p>}
               {visible.map(champion => {
                 const unavailable = whyUnavailable(draft, champion.id)
                 return <button className="champion" key={champion.id} disabled={!!unavailable}
@@ -316,6 +320,11 @@ function App() {
             onSide={side => { setEnemy(side); setSimulatedBan(undefined) }} />}
           <section className="panel notes"><div className="section-head"><div><h2>Coach readout</h2><p>{opponent.name} · {stats.games} filtered games</p></div></div>
             {notes.map(note => <article key={note.title}><h3>{note.title}</h3><p>{note.reason}</p></article>)}
+            {stats.games === 0 && (patch !== 'all' || stage !== 'all') && <button onClick={() => {
+              setPatch('all')
+              setStage('all')
+              setAnnouncement('Reset scouting patch and series stage filters.')
+            }}>Reset scouting filters</button>}
             {tab === 'draft' && <button onClick={() => setTab('scouting')}>View scouting breakdown <Mark>↗</Mark></button>}
           </section>
         </aside>

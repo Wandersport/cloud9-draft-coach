@@ -45,11 +45,15 @@ function rankPick(draft: Draft, side: Side, blocked?: string, scoutedThreat?: Ch
 }
 
 function leadingThreat(matches: Match[], draft: Draft, blocked?: string) {
+  const catalog = draftCatalog(draft)
   const counts = new Map<string, number>()
-  for (const match of matches) for (const id of match.picks) counts.set(id, (counts.get(id) ?? 0) + 1)
-  const leader = [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
-    .find(([id]) => id !== blocked && !whyUnavailable(draft, id))
-  return leader ? draftCatalog(draft).get(leader[0]) : undefined
+  for (const match of matches) for (const id of new Set(match.picks)) {
+    if (catalog.has(id)) counts.set(id, (counts.get(id) ?? 0) + 1)
+  }
+  const leader = [...counts].map(([id, count]) => ({ id, count, champion: catalog.get(id)! }))
+    .sort((a, b) => b.count - a.count || a.champion.name.localeCompare(b.champion.name) || a.id.localeCompare(b.id))
+    .find(entry => entry.id !== blocked && !whyUnavailable(draft, entry.id))
+  return leader?.champion
 }
 
 export function counterPick(draft: Draft, matches: Match[] = []) {
@@ -77,7 +81,7 @@ export function banOutlook(matches: Match[], draft: Draft, enemy: Side, proposed
   const available = draftRoster(draft).filter(champion => !whyUnavailable(draft, champion.id))
   const banCounts = new Map<string, number>()
   if (banPending) {
-    for (const match of sample) for (const id of match.bans) banCounts.set(id, (banCounts.get(id) ?? 0) + 1)
+    for (const match of sample) for (const id of new Set(match.bans)) banCounts.set(id, (banCounts.get(id) ?? 0) + 1)
   }
   const predictions = banPending ? available.map(({ id, name }) => ({
     id, name, count: banCounts.get(id) ?? 0,

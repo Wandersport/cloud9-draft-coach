@@ -20,8 +20,9 @@ export function BanSimulator({ outlook, options, scenario, onScenario, onSide }:
       </select></label>
     </div>
     <div aria-live="polite" aria-atomic="true" className="outlook">
-      <p>{outlook.sample} filtered {outlook.sample === 1 ? 'game' : 'games'} · {outlook.basis}
-        {outlook.observed > 0 && !outlook.basis.includes('recorded') && ' · no match for all recorded bans on that side'}</p>
+      <p>{outlook.sample === 0
+        ? '0 filtered games · no matches in this selection'
+        : `${outlook.sample} filtered ${outlook.sample === 1 ? 'game' : 'games'} · ${outlook.basis}${outlook.observed > 0 && !outlook.basis.includes('recorded') ? ' · no match for all recorded bans on that side' : ''}`}</p>
       {predictions.length ? <ol className="prediction-list">{predictions.map(entry => <li key={entry.id}>
         <strong>{entry.name}</strong><span>{entry.count}/{outlook.sample} games</span>
       </li>)}</ol> : <p>{outlook.banPending ? 'No historical bans are eligible in this sample.' : 'No enemy ban turns remain this game.'}</p>}
@@ -76,7 +77,7 @@ export function SeriesComparison({ games, catalog }: {
               <p>Prior bans off board · {names(game.releasedBans)}</p></details>}</td>)}</tr>
         </tbody>
         {(['blue', 'red'] as const).map((side, index) => <tbody key={side}>
-          <tr className="compare-side"><th className={side} scope="rowgroup" colSpan={6}>{side} picks</th></tr>
+          <tr className="compare-side"><th className={side} scope="rowgroup" colSpan={6}><span>{side} picks</span></th></tr>
           {roles.map((role, roleIndex) => <tr key={role}><th scope="row">{role}</th>{games.map(game => {
             const slot = game.lineups[index].slots[roleIndex]
             return <td key={game.number} className={slot.changed ? 'changed' : undefined}>

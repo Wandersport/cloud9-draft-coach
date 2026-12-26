@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { banOutlook, counterPick } from './advice.ts'
 import { champions, syntheticMatches } from './data.ts'
 import type { Champion, Match } from './data.ts'
-import { advance, currentGame, demo, draftCatalog, finish, lockedHeroes, selectChampion, startDraft, undo, whyUnavailable } from './draft.ts'
+import { advance, autoPick, currentGame, demo, draftCatalog, finish, lockedHeroes, selectChampion, startDraft, undo, whyUnavailable } from './draft.ts'
 import { bundledHistory, importHistory, maxHistoryBytes, sampleHistory } from './history.ts'
 import { prepData, printableSheet, recommendations, reviewJson, selectMatches, summarize } from './scouting.ts'
 import { seriesDiff } from './series.ts'
@@ -276,4 +276,28 @@ test('HTML and JSON reviews escape imported names while retaining the original J
   assert.match(html, /Enemy ban outlook/)
   assert.match(html, /Fearless Series Diff/)
   assert.doesNotMatch(html, /<script|<\/script|<img/)
+})
+
+test('scouting math deduplicates repeated IDs per match and tie-breaks threats by display name', () => {
+  const custom = champions.map((champion, index) => ({ ...champion, id: `c${index + 1}` }))
+  const dive = { ...custom[0], id: 'z-id', name: 'Alpha Dive', engage: 5, roles: ['Top'] as const }
+  const calm = { ...custom[1], id: 'a-id', name: 'Zeta Calm', engage: 1, roles: ['Mid'] as const }
+  const roster: Champion[] = [dive, calm, ...custom.slice(2)]
+  const draft = demo(1, 6, roster)
+  const sample = [
+    historical('red', [dive.id, dive.id], [calm.id, dive.id, dive.id]),
+  ]
+  const outlook = banOutlook(sample, draft, 'red')
+  assert.equal(outlook.predictions[0].count, 1)
+  assert.match(counterPick(draft, sample)!.reason, /Alpha Dive/)
+  assert.match(recommendations(sample, draft).find(note => note.title.startsWith('Prepare'))!.title, /Alpha Dive/)
+})
+
+test('autoPick returns unchanged draft when no legal champions remain and printableSheet trims flex labels', () => {
+  const exhausted = { games: [[{ side: 'blue' as const, kind: 'ban' as const, championId: champions[0].id }]], roster: [champions[0]] }
+  assert.equal(autoPick(exhausted), exhausted)
+  const draft = demo(2, 10)
+  const filters = { opponentId: 'ironveil', patch: 'all', stage: 'all' }
+  const html = printableSheet(prepData(bundledHistory.opponents[0], filters, syntheticMatches.slice(0, 3), draft))
+  assert.doesNotMatch(html, /\([^)]*\s\)/)
 })
